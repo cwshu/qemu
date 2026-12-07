@@ -5704,11 +5704,19 @@ static RISCVException rmw_mwiddeleg(CPURISCVState *env, int csrno,
         *ret_val = env->mwiddeleg;
     }
 
+    if (!wr_mask) {
+        return RISCV_EXCP_NONE;
+    }
+
     env->mwiddeleg = (env->mwiddeleg & ~wr_mask) | (new_val & wr_mask);
 
-    /* Core wgMarker can only have WID value in pmlwidlist. */
+    /* Delegation must remain within both platform and current masks. */
     env->mwiddeleg &= cpu->cfg.pmlwidlist;
-
+    if (cpu->cfg.ext_smlwidlist) {
+        env->mwiddeleg &= env->mlwidlist;
+    }
+    /* Cached translations retain both world tags and authorization. */
+    tlb_flush(cs);
 
     is_valid = is_wid_valid(env->slwid, env->mwiddeleg);
     trace_wg_mwiddeleg_csr_write(env->mhartid, env->pc, env->mwiddeleg, is_valid);
@@ -5770,10 +5778,17 @@ static RISCVException rmw_mlwidlist(CPURISCVState *env, int csrno,
         return RISCV_EXCP_NONE;
     }
 
+    if (!wr_mask) {
+        return RISCV_EXCP_NONE;
+    }
+
     env->mlwidlist = (env->mlwidlist & ~wr_mask) | (new_val & wr_mask);
 
-    /* mlwidlist can only contain WIDs in pmwidlist */
-    env->mlwidlist &= cpu->cfg.pmwidlist;
+    /* mlwidlist and delegation are constrained by the lower-world mask. */
+    env->mlwidlist &= cpu->cfg.pmlwidlist;
+    env->mwiddeleg &= env->mlwidlist;
+    /* Also invalidate translations when delegation changes the selector. */
+    tlb_flush(env_cpu(env));
 
     is_valid = is_wid_valid(env->mlwid, env->mlwidlist);
     trace_wg_mlwidlist_csr_write(env->mhartid, env->pc, env->mlwidlist, is_valid);

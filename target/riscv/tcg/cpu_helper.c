@@ -207,13 +207,12 @@ static uint32_t riscv_cpu_wg_get_wid(CPURISCVState *env, int priv)
 /*
  * Check if the CPU WID is in the allowed list or not,
  */
-static bool riscv_cpu_wid_is_legal(CPURISCVState *env)
+static bool riscv_cpu_wid_is_legal(CPUWIDResult result)
 {
-    CPUWIDResult result = cpu_get_wid_widlist(env, env->priv, env->virt_enabled);
-
     if (result.has_widlist) {
-        /* Check if wid is in the widlist */
-        return BIT(result.wid) & result.widlist;
+        /* Reject invalid selectors before shifting. */
+        return result.wid < sizeof(result.widlist) * CHAR_BIT &&
+               (BIT(result.wid) & result.widlist);
     } else {
         return true;
     }
@@ -1798,7 +1797,8 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     privilege_mode_t mode = mmuidx_priv(mmu_idx);
     /* default TLB page size */
     hwaddr tlb_size = TARGET_PAGE_SIZE;
-    uint32_t wid;
+    /* mmu_idx includes the effective privilege and virtualization for MPRV. */
+    CPUWIDResult world = cpu_get_wid_widlist(env, mode, two_stage_lookup);
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
 
     env->guest_phys_fault_addr = 0;
@@ -1807,10 +1807,8 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                   __func__, address, access_type, mmu_idx);
 
     /* Illegal world trap occurs if CPU WID is NOT in the allowed list */
-    if (!riscv_cpu_wid_is_legal(env)) {
-        CPUWIDResult result = cpu_get_wid_widlist(env, env->priv, env->virt_enabled);
-
-        if (result.use_mwid) {
+    if (!riscv_cpu_wid_is_legal(world)) {
+        if (world.use_mwid) {
             /*
              * Assigning a WID value to mwid that is not enabled by pmwidlist mask
              * will result in the hart’s transactions being trapped.
@@ -1825,9 +1823,7 @@ bool riscv_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
 
     /* Add the CPU WID into MemTxAttrs */
     if (riscv_cpu_cfg(env)->ext_smlwid && env->wid_to_mem_attrs) {
-        mode = mmuidx_priv(mmu_idx);
-        wid = riscv_cpu_wg_get_wid(env, mode);
-        env->wid_to_mem_attrs(&attrs, wid);
+        env->wid_to_mem_attrs(&attrs, world.wid);
     }
 
     pmu_tlb_fill_incr_ctr(cpu, access_type);
